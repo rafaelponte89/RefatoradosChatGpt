@@ -21,37 +21,65 @@ def deletar_todas_matriculas_da_classe(classe):
         Aluno.objects.filter(rm__in=alunos_ids).update(status=Aluno.STATUS_ARQUIVADO)
         matriculas.delete()
         
-def matricular_aluno(ano, classe, aluno, numero, data_matricula, data_movimentacao=None, situacao='C', m_sucesso='Matriculado com Sucesso!!!', m_tipo='M'):
-   
+def _atualizar_promocoes_mesma_serie(aluno, classe):
+    """Reprova matrículas anteriores promovidas na mesma série."""
+    matriculas = Matricula.objects.filter(aluno=aluno)
+
+    for matricula in matriculas:
+        mesma_serie = matricula.classe.serie == classe.serie
+        if mesma_serie and matricula.situacao == 'P':
+            matricula.situacao = 'R'
+            matricula.save()
+
+
+def _salvar_matricula_e_ativar_aluno(
+    ano, classe, aluno, numero, data_matricula,
+    data_movimentacao, situacao
+):
+    """Cria a matrícula e atualiza o status do aluno."""
+    matricula_nova = Matricula(
+        ano=ano,
+        classe=classe,
+        aluno=aluno,
+        numero=numero,
+        data_matricula=data_matricula,
+        data_movimentacao=data_movimentacao,
+        situacao=situacao,
+    )
+    matricula_nova.save()
+
+    aluno.status = Aluno.STATUS_ATIVO
+    aluno.save()
+
+
+def matricular_aluno(
+    ano, classe, aluno, numero, data_matricula,
+    data_movimentacao=None, situacao='C',
+    m_sucesso='Matriculado com Sucesso!!!', m_tipo='M'
+):
     if ano.fechado:
-        return criarMensagemModal(f'Ano {ano} fechado!','danger')
-    else:
-        if (verificar_matricula_ativa_no_ano(ano=ano, rm=aluno)):
-            matricula = Matricula.objects.filter(aluno=aluno)
+        return criarMensagemModal(f'Ano {ano} fechado!', 'danger')
 
-            # Se aluno matriculado na mesma serie o status de promovido é alterado para reprovado e salvo
-            for m in matricula:
-                if m.classe.serie == classe.serie:
-                    if m.situacao == 'P':
-                        m.situacao = 'R'
-                        m.save()
+    matricula_disponivel = verificar_matricula_ativa_no_ano(
+        ano=ano,
+        rm=aluno,
+    )
+    if not matricula_disponivel:
+        return criarMensagemModal('Aluno com Matricula Ativa!', 'danger')
 
-            matricula_nova = Matricula(ano=ano, classe=classe, aluno=aluno, 
-                                    numero=numero,
-                                    data_matricula=data_matricula, 
-                                    data_movimentacao=data_movimentacao,
-                                    situacao=situacao,
-                                    )
+    _atualizar_promocoes_mesma_serie(aluno, classe)
+    _salvar_matricula_e_ativar_aluno(
+        ano,
+        classe,
+        aluno,
+        numero,
+        data_matricula,
+        data_movimentacao,
+        situacao,
+    )
 
-            matricula_nova.save()
-            aluno.status = Aluno.STATUS_ATIVO
-            aluno.save()
-            if m_tipo != 'M':
-                return criarMensagemModal(m_sucesso,'success')
-            else:
-                return criarMensagemModal(m_sucesso,'success')
-        else:
-            return criarMensagemModal('Aluno com Matricula Ativa!','danger')
+    # Os dois caminhos originais de m_tipo retornavam a mesma mensagem.
+    return criarMensagemModal(m_sucesso, 'success')
 
 def movimentar_remanejamento(**kwargs):
     classe_remanejamento = kwargs["classe_remanejamento"]

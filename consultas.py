@@ -50,95 +50,74 @@ def consultar_pontuacao(pessoa_id, ano,num=0):
     return funcao,cargo,ue
 
 
+def _preencher_dias_falta(meses, falta):
+    """Registra no calendário os dias abrangidos por um lançamento de falta."""
+    data = falta.data
+    nomes_meses = (
+        'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+        'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+    )
+
+    for indice_dia in range(falta.qtd_dias):
+        if indice_dia > 0:
+            data += timedelta(days=1)
+
+        # Para faltas do tipo P, data_util pode deslocar para o próximo dia útil.
+        data = data_util(data, falta.falta.tipo)
+        nome_mes = nomes_meses[data.month - 1]
+        meses[nome_mes][data.day - 1] = falta.falta.tipo
+
+
+def _preencher_calendario_faltas(meses, faltas):
+    """Percorre os lançamentos e preenche o calendário mensal."""
+    for falta in faltas:
+        _preencher_dias_falta(meses, falta)
+
+
 def buscar_informacoes_ficha_v2(pessoa_id, ano):
-    anos, pessoa = listar_anos(pessoa_id)
+    anos, _ = listar_anos(pessoa_id)
     pessoa = Pessoas.objects.get(pk=pessoa_id)
-    meses = configurar_meses_v4(ano,pessoa_id)
-    funcao, cargo, ue  = gerar_pontuacao_anual_v2(ano,pessoa)
+    meses = configurar_meses_v4(ano, pessoa_id)
+
+    funcao, cargo, ue = gerar_pontuacao_anual_v2(ano, pessoa)
     funcao_a, cargo_a, ue_a = consultar_pontuacao(pessoa_id, ano, 1)
     ano_a = ano - 1
-    meses_pontuacao = transformar_em_um_dicionario(funcao,cargo,ue)
-    
-    ano_st = consultar_anos_status(pessoa.id)
-    ano_status = ano_st[0][ano]
+    meses_pontuacao = transformar_em_um_dicionario(funcao, cargo, ue)
 
-    dias = []
-    for dia in range(1,32):
-        dias.append(dia)
-   
-    faltas = RegistroFalta.objects.all().order_by('data').filter(data__year=ano).filter(pessoa=pessoa_id)
+    anos_status, _ = consultar_anos_status(pessoa.id)
+    ano_status = anos_status[ano]
+
+    dias = list(range(1, 32))
+    faltas = (
+        RegistroFalta.objects.all()
+        .order_by('data')
+        .filter(data__year=ano)
+        .filter(pessoa=pessoa_id)
+    )
     admissao = pessoa.admissao
     saida = pessoa.saida
 
-
-    
-
     des_cargo, disciplina = formatar_cargo_disciplina(pessoa.cargo)
- 
-    tipo_faltas=contar_tipos_faltas(faltas)
-   
-    data = ''
+    tipo_faltas = contar_tipos_faltas(faltas)
+    _preencher_calendario_faltas(meses, faltas)
+    faltas_mes_a_mes = faltas_por_mes_v2(meses)
 
-    for falta in faltas:
-       
-        data = falta.data
-        
-        for d in range(falta.qtd_dias):
-              
-            if d > 0:
-                data = data + timedelta(days=1)
-
-            # retorna as datas úteis se tipo da falta for P, caso contrário retorna a própria data
-            data = data_util(data, falta.falta.tipo)
-
-            mes = data.month
-            dia = data.day - 1
-            
-            if mes == 1:
-                meses['janeiro'][dia] = falta.falta.tipo
-            elif mes == 2:
-                meses['fevereiro'][dia] = falta.falta.tipo
-            elif mes == 3:
-                meses['março'][dia] = falta.falta.tipo
-            elif mes == 4:
-                meses['abril'][dia] = falta.falta.tipo
-            elif mes == 5:
-                meses['maio'][dia] = falta.falta.tipo
-            elif mes == 6:
-                meses['junho'][dia] = falta.falta.tipo
-            elif mes == 7:
-                meses['julho'][dia] = falta.falta.tipo
-            elif mes == 8:
-                meses['agosto'][dia] = falta.falta.tipo
-            elif mes == 9:
-                meses['setembro'][dia] = falta.falta.tipo
-            elif mes == 10:
-                meses['outubro'][dia] = falta.falta.tipo
-            elif mes == 11:
-                meses['novembro'][dia] = falta.falta.tipo
-            elif mes == 12:
-                meses['dezembro'][dia] = falta.falta.tipo
-
-
-    faltas_mes_a_mes = faltas_por_mes_v2(meses)            
-    
-    pessoa.cpf = f'{pessoa.cpf[:3]}.{pessoa.cpf[3:6]}.{pessoa.cpf[6:9]}-{pessoa.cpf[-2:]}'
-    
-    if pessoa.efetivo:
-        pessoa.efetivo='Sim'
-    else:
-        pessoa.efetivo='Não'
+    pessoa.cpf = (
+        f'{pessoa.cpf[:3]}.{pessoa.cpf[3:6]}.{pessoa.cpf[6:9]}-'
+        f'{pessoa.cpf[-2:]}'
+    )
+    pessoa.efetivo = 'Sim' if pessoa.efetivo else 'Não'
 
     contexto = {
-        'ano_a':ano_a,
-        'ano_status':ano_status,
+        'ano_a': ano_a,
+        'ano_status': ano_status,
         'meses': meses,
         'falta_por_mes': faltas_mes_a_mes,
         'ano': ano,
         'funcao': funcao,
         'cargo': cargo,
         'ue': ue,
-        'des_cargo':des_cargo,
+        'des_cargo': des_cargo,
         'disciplina': disciplina,
         'funcao_a': funcao_a,
         'cargo_a': cargo_a,
@@ -147,16 +126,13 @@ def buscar_informacoes_ficha_v2(pessoa_id, ano):
         'pessoa': pessoa,
         'dias': dias,
         'tp_faltas': tipo_faltas,
-        'admissao':admissao,
-        'saida':saida,
-        'anos':anos,
-        'meses_pontu': meses_pontuacao
-        # 'pagesize':'A4'
-
+        'admissao': admissao,
+        'saida': saida,
+        'anos': anos,
+        'meses_pontu': meses_pontuacao,
     }
-    
+
     print("Versão2", contexto)
-    
     return contexto
 
 # criação 25/12/2022

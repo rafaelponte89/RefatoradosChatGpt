@@ -11,32 +11,60 @@ def contar_dias(data_inicial, data_final):
 
 # desconta faltas conforme a data inicial e data final levando em conta 
 # a tolerancia 
-def faltas_a_descontar(ano,pessoa, tolerancia=6):
-    # atribuição 
-    data_inicial = datetime(ano-1,11,1)
-    data_final = datetime(ano,10,31)
-    maior = RegistroFalta.objects.all().filter(data__gte=f'{ano-1}-11-01')
-    maior = maior.filter(pessoa=pessoa)
-    menor = RegistroFalta.objects.all().filter(data__lte=f'{ano}-10-31')
-    menor = menor.filter(pessoa=pessoa)
-    atrib = maior.intersection(menor)
+def _data_esta_no_periodo(data, data_inicial, data_final):
+    """Verifica se a data está dentro do período de atribuição."""
+    return data_inicial <= data <= data_final
+
+
+def _datas_da_falta_no_periodo(falta, data_inicial, data_final):
+    """
+    Retorna as datas contabilizadas para os tipos J, AM e AO.
+
+    Preserva o comportamento do laço for...else original, que considera
+    também a data alcançada após o término das iterações.
+    """
+    if falta.falta.tipo not in ['J', 'AM', 'AO']:
+        return []
+
+    data = datetime(falta.data.year, falta.data.month, falta.data.day)
     datas = []
-   
-    for fp in atrib:
-        if fp.falta.tipo in ['J','AM','AO']:
-            data = datetime(fp.data.year, fp.data.month, fp.data.day)
-            
-            for dias in range(1,fp.qtd_dias):
-                if data >= data_inicial and data <= data_final:
-                    datas.append(data)
-                data += timedelta(days=1)
-                data = datetime(data.year, data.month, data.day)
-            else:
-                if data >= data_inicial and data <= data_final:
-                    datas.append(data)
-               
+
+    for _ in range(1, falta.qtd_dias):
+        if _data_esta_no_periodo(data, data_inicial, data_final):
+            datas.append(data)
+
+        data += timedelta(days=1)
+        data = datetime(data.year, data.month, data.day)
+
+    # Mantém o comportamento do else associado ao for original.
+    if _data_esta_no_periodo(data, data_inicial, data_final):
+        datas.append(data)
+
+    return datas
+
+
+def faltas_a_descontar(ano, pessoa, tolerancia=6):
+    """Calcula as faltas descontáveis no período anual de atribuição."""
+    data_inicial = datetime(ano - 1, 11, 1)
+    data_final = datetime(ano, 10, 31)
+
+    maior = RegistroFalta.objects.filter(
+        data__gte=f'{ano - 1}-11-01',
+        pessoa=pessoa,
+    )
+    menor = RegistroFalta.objects.filter(
+        data__lte=f'{ano}-10-31',
+        pessoa=pessoa,
+    )
+    atribuicoes = maior.intersection(menor)
+
+    datas = []
+    for falta in atribuicoes:
+        datas.extend(
+            _datas_da_falta_no_periodo(falta, data_inicial, data_final)
+        )
+
     n_faltas = len(datas)
-  
     if n_faltas >= tolerancia:
         n_faltas -= tolerancia
     else:

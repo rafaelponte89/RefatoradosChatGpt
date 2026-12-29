@@ -251,6 +251,187 @@ def requerimento_abonada(servidor_nome, servidor_matricula, setor_lotacao, data_
    
     return buffer
 
+def _agrupar_faltas_por_pessoa(faltas_qs):
+    pessoas_com_falta = {}
+
+    for falta in faltas_qs:
+        pessoa = falta.pessoa
+        pessoa_id = pessoa.id
+
+        if pessoa_id not in pessoas_com_falta:
+            pessoas_com_falta[pessoa_id] = {
+                'matricula': pessoa.id,
+                'nome': pessoa.nome,
+                'cargo': pessoa.cargo,
+                'efetivo': "Efetivo" if pessoa.efetivo else "Contratado",
+                'faltas': [],
+            }
+
+        pessoas_com_falta[pessoa_id]['faltas'].append(falta)
+
+    return pessoas_com_falta
+
+
+def _desenhar_cabecalho_relatorio(pdf_canvas, largura, y, titulo, data_inicio, data_fim):
+    pdf_canvas.setFont("Helvetica-Bold", 14)
+    pdf_canvas.drawCentredString(
+        largura / 2, y, f"Relatório de Faltas - {titulo}"
+    )
+
+    y_texto = y - 1 * cm
+    pdf_canvas.setFont("Helvetica", 10)
+    periodo = (
+        f"Período: {data_inicio.strftime('%d/%m/%Y')} até "
+        f"{data_fim.strftime('%d/%m/%Y')}"
+    )
+    pdf_canvas.drawCentredString(largura / 2, y_texto, periodo)
+    return y_texto - 1 * cm
+
+
+def _nova_pagina_relatorio(pdf_canvas, altura, largura, titulo, data_inicio, data_fim):
+    pdf_canvas.showPage()
+    y = altura - 2 * cm
+    return _desenhar_cabecalho_relatorio(
+        pdf_canvas, largura, y, titulo, data_inicio, data_fim
+    )
+
+
+def _texto_identificacao_pessoa(pessoa_data):
+    return (
+        f"{pessoa_data['matricula']} - {pessoa_data['nome']} "
+        f"({pessoa_data['cargo']} : {pessoa_data['efetivo']})"
+    )
+
+
+def _desenhar_identificacao_pessoa(pdf_canvas, pessoa_data, margem_x, y):
+    pdf_canvas.setFont("Helvetica-Bold", 10)
+    pdf_canvas.setFillColor(colors.darkblue)
+    pdf_canvas.drawString(
+        margem_x, y, _texto_identificacao_pessoa(pessoa_data)
+    )
+    pdf_canvas.setFillColor(colors.black)
+    return y - 0.8 * cm
+
+
+def _desenhar_cabecalho_tabela_faltas(pdf_canvas, margem_x, y, col_widths):
+    pdf_canvas.setFont("Helvetica", 9)
+    pdf_canvas.setFillColor(colors.grey)
+    pdf_canvas.rect(
+        margem_x, y, sum(col_widths), 0.5 * cm, fill=True, stroke=False
+    )
+    pdf_canvas.setFillColor(colors.white)
+
+    cabecalhos = ("Data", "Tipo", "Dias")
+    posicoes = (
+        margem_x + 0.2 * cm,
+        margem_x + col_widths[0] + 0.2 * cm,
+        margem_x + col_widths[0] + col_widths[1] + 0.2 * cm,
+    )
+
+    for posicao, texto in zip(posicoes, cabecalhos):
+        pdf_canvas.drawString(posicao, y + 0.15 * cm, texto)
+
+    return y - 0.5 * cm
+
+
+def _desenhar_linha_falta(pdf_canvas, falta, margem_x, y, col_widths, alternar):
+    cor_fundo = colors.whitesmoke if alternar else colors.lightgrey
+    pdf_canvas.setFillColor(cor_fundo)
+    pdf_canvas.rect(
+        margem_x, y, sum(col_widths), 0.4 * cm, fill=True, stroke=False
+    )
+
+    pdf_canvas.setFillColor(colors.black)
+    pdf_canvas.setFont("Helvetica", 9)
+    valores = (
+        falta.data.strftime('%d/%m/%Y'),
+        falta.falta.descricao,
+        str(falta.qtd_dias),
+    )
+    posicoes = (
+        margem_x + 0.2 * cm,
+        margem_x + col_widths[0] + 0.2 * cm,
+        margem_x + col_widths[0] + col_widths[1] + 0.2 * cm,
+    )
+
+    for posicao, valor in zip(posicoes, valores):
+        pdf_canvas.drawString(posicao, y + 0.1 * cm, valor)
+
+    return y - 0.4 * cm
+
+
+def _desenhar_faltas_pessoa(
+    pdf_canvas, pessoa_data, margem_x, y, col_widths,
+    altura, largura, titulo, data_inicio, data_fim
+):
+    y = _desenhar_identificacao_pessoa(
+        pdf_canvas, pessoa_data, margem_x, y
+    )
+    y = _desenhar_cabecalho_tabela_faltas(
+        pdf_canvas, margem_x, y, col_widths
+    )
+
+    alternar = False
+    for falta in pessoa_data['faltas']:
+        if y <= 3 * cm:
+            y = _nova_pagina_relatorio(
+                pdf_canvas, altura, largura, titulo, data_inicio, data_fim
+            )
+            y = _desenhar_identificacao_pessoa(
+                pdf_canvas, pessoa_data, margem_x, y
+            )
+            y = _desenhar_cabecalho_tabela_faltas(
+                pdf_canvas, margem_x, y, col_widths
+            )
+
+        y = _desenhar_linha_falta(
+            pdf_canvas, falta, margem_x, y, col_widths, alternar
+        )
+        alternar = not alternar
+
+    return y - 0.4 * cm
+
+
+def _obter_filtros_relatorio(efetivo, publico):
+    if efetivo == 'sim':
+        efetivo = True
+        titulo = "Efetivos"
+    elif efetivo == 'nao':
+        efetivo = False
+        titulo = "Contratados"
+    else:
+        titulo = "Outros Funcionários"
+
+    if publico == 'sim':
+        publico = True
+    else:
+        publico = False
+        titulo = "Outros Funcionários"
+
+    # No fluxo original, a condição "ambos" define o título depois
+    # da conversão do filtro de funcionário público.
+    if efetivo == 'ambos':
+        titulo = "Efetivos e Contratados"
+
+    return efetivo, publico, titulo
+
+
+def _consultar_faltas_relatorio(data_inicio, data_fim, efetivo, publico):
+    faltas_qs = (
+        RegistroFalta.objects
+        .filter(data__range=(data_inicio, data_fim))
+        .select_related('pessoa', 'falta')
+        .filter(pessoa__func_publico=publico)
+    )
+
+    if efetivo != 'ambos':
+        faltas_qs = faltas_qs.filter(pessoa__efetivo=efetivo)
+
+    return faltas_qs.order_by(
+        'pessoa__nome', 'falta__descricao', 'data'
+    )
+
+
 def gerar_relatorio_faltas_descritivo_pdf(data_inicio_str, data_fim_str, efetivo, publico):
     if not data_inicio_str or not data_fim_str:
         return HttpResponse("Informe a data inicial e final.", status=400)
@@ -261,147 +442,49 @@ def gerar_relatorio_faltas_descritivo_pdf(data_inicio_str, data_fim_str, efetivo
     except ValueError:
         return HttpResponse("Formato de data inválido. Use YYYY-MM-DD.", status=400)
 
-    if efetivo == 'sim':
-        efetivo = True
-        titulo = "Efetivos"
-
-    elif efetivo == 'nao':
-        efetivo = False
-        titulo = "Contratados"
-
-    if publico == 'sim':
-        publico = True
-
-
-    else:
-        publico  = False
-        titulo = "Outros Funcionários"
-
-    if efetivo == 'ambos':
-        faltas_qs = (RegistroFalta.objects
-                     .filter(data__range=(data_inicio, data_fim))
-                     .select_related('pessoa', 'falta')
-                     .filter(pessoa__func_publico = publico)
-                     .order_by('pessoa__nome','falta__descricao','data'))
-        titulo = "Efetivos e Contratados"
-        
-    else:
-        
-        faltas_qs = (RegistroFalta.objects
-                     .filter(data__range=(data_inicio, data_fim))
-                     .select_related('pessoa', 'falta')
-                     .filter(pessoa__efetivo = efetivo)
-                     .filter(pessoa__func_publico = publico)
-                     .order_by('pessoa__nome','falta__descricao','data'))
- 
-
-    pessoas_com_falta = {}
-    for falta in faltas_qs:
-        pessoa_id = falta.pessoa.id
-        if pessoa_id not in pessoas_com_falta:
-
-            pessoas_com_falta[pessoa_id] = {
-                'matricula': falta.pessoa.id,
-                'nome': falta.pessoa.nome,
-                'cargo': falta.pessoa.cargo,
-                'efetivo': "Efetivo" if falta.pessoa.efetivo else  "Contratado",
-                'faltas': []
-            }
-        pessoas_com_falta[pessoa_id]['faltas'].append(falta)
+    efetivo, publico, titulo = _obter_filtros_relatorio(efetivo, publico)
+    faltas_qs = _consultar_faltas_relatorio(
+        data_inicio, data_fim, efetivo, publico
+    )
+    pessoas_com_falta = _agrupar_faltas_por_pessoa(faltas_qs)
 
     buffer = io.BytesIO()
-
-    p = canvas.Canvas(buffer, pagesize=A4)
-    width, height = A4
+    pdf_canvas = canvas.Canvas(buffer, pagesize=A4)
+    largura, altura = A4
     margem_x = 2 * cm
-    y = height - 2 * cm
+    y = _desenhar_cabecalho_relatorio(
+        pdf_canvas, largura, altura - 2 * cm,
+        titulo, data_inicio, data_fim
+    )
 
-    def desenhar_cabecalho():
-        p.setFont("Helvetica-Bold", 14)
-        p.drawCentredString(width / 2, y, f"Relatório de Faltas - {titulo}")
-        y_text = y - 1 * cm
-        p.setFont("Helvetica", 10)
-        p.drawCentredString(width / 2, y_text, f"Período: {data_inicio.strftime('%d/%m/%Y')} até {data_fim.strftime('%d/%m/%Y')}")
-        return y_text - 1 * cm
-
-    def nova_pagina():
-        nonlocal y
-        p.showPage()
-        y = height - 2 * cm
-        y = desenhar_cabecalho()
-        return y
-
-    # Desenha o cabeçalho inicial
-    y = desenhar_cabecalho()
-
-    total_funcionarios = len(pessoas_com_falta)
-    p.setFont("Helvetica", 9)
+    col_widths = [3.5 * cm, 8 * cm, 2 * cm]
 
     for pessoa_data in pessoas_com_falta.values():
         if y <= 3 * cm:
-            y = nova_pagina()
+            y = _nova_pagina_relatorio(
+                pdf_canvas, altura, largura, titulo, data_inicio, data_fim
+            )
 
-        # Cabeçalho de pessoa
-        p.setFont("Helvetica-Bold", 10)
-        p.setFillColor(colors.darkblue)
-        p.drawString(margem_x, y, f"{pessoa_data['matricula']} - {pessoa_data['nome']} ({pessoa_data['cargo']} : {pessoa_data['efetivo']})")
-        p.setFillColor(colors.black)
-        y -= 0.8 * cm
-
-        # Tabela de faltas
-        p.setFont("Helvetica", 9)
-        header = ["Data", "Tipo", "Dias"]
-        col_widths = [3.5 * cm, 8 * cm, 2 * cm]
-        p.setFillColor(colors.grey)
-        p.rect(margem_x, y, sum(col_widths), 0.5 * cm, fill=True, stroke=False)
-        p.setFillColor(colors.white)
-        p.drawString(margem_x + 0.2 * cm, y + 0.15 * cm, header[0])
-        p.drawString(margem_x + col_widths[0] + 0.2 * cm, y + 0.15 * cm, header[1])
-        p.drawString(margem_x + col_widths[0] + col_widths[1] + 0.2 * cm, y + 0.15 * cm, header[2])
-        y -= 0.5 * cm
-
-        alternar = False
-        for falta in pessoa_data['faltas']:
-            if y <= 3 * cm:
-                y = nova_pagina()
-                p.setFont("Helvetica-Bold", 10)
-                p.drawString(margem_x, y, f"{pessoa_data['matricula']} - {pessoa_data['nome']} ({pessoa_data['cargo']} : {pessoa_data['efetivo']})")
-                y -= 0.8 * cm
-
-                # Redesenhar cabeçalho da tabela na nova página
-                p.setFont("Helvetica", 9)
-                p.setFillColor(colors.grey)
-                p.rect(margem_x, y, sum(col_widths), 0.5 * cm, fill=True, stroke=False)
-                p.setFillColor(colors.white)
-                p.drawString(margem_x + 0.2 * cm, y + 0.15 * cm, header[0])
-                p.drawString(margem_x + col_widths[0] + 0.2 * cm, y + 0.15 * cm, header[1])
-                p.drawString(margem_x + col_widths[0] + col_widths[1] + 0.2 * cm, y + 0.15 * cm, header[2])
-                y -= 0.5 * cm
-
-            cor_fundo = colors.whitesmoke if alternar else colors.lightgrey
-            p.setFillColor(cor_fundo)
-            p.rect(margem_x, y, sum(col_widths), 0.4 * cm, fill=True, stroke=False)
-            p.setFillColor(colors.black)
-            p.setFont("Helvetica", 9)
-            p.drawString(margem_x + 0.2 * cm, y + 0.1 * cm, falta.data.strftime('%d/%m/%Y'))
-            p.drawString(margem_x + col_widths[0] + 0.2 * cm, y + 0.1 * cm, falta.falta.descricao)
-            p.drawString(margem_x + col_widths[0] + col_widths[1] + 0.2 * cm, y + 0.1 * cm, str(falta.qtd_dias))
-            y -= 0.4 * cm
-            alternar = not alternar
-
-        y -= 0.4 * cm
+        y = _desenhar_faltas_pessoa(
+            pdf_canvas, pessoa_data, margem_x, y, col_widths,
+            altura, largura, titulo, data_inicio, data_fim
+        )
 
     if y <= 3 * cm:
-        y = nova_pagina()
+        y = _nova_pagina_relatorio(
+            pdf_canvas, altura, largura, titulo, data_inicio, data_fim
+        )
 
-    # Total no final
-    p.setFont("Helvetica-Bold", 11)
-    p.drawString(margem_x, y, f"Total de funcionários com faltas: {total_funcionarios}")
+    pdf_canvas.setFont("Helvetica-Bold", 11)
+    pdf_canvas.drawString(
+        margem_x, y,
+        f"Total de funcionários com faltas: {len(pessoas_com_falta)}"
+    )
 
-    p.save()
+    pdf_canvas.save()
     buffer.seek(0)
-
     return buffer
+
 
 def buscar_faltas_geral(
     data_inicio,

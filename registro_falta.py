@@ -52,82 +52,119 @@ from django.contrib import messages
 
 
 # fazer o lançamento de faltas para determinada pessoa
-def pessoas_faltas(request, pessoa_id):
+def _salvar_faltas_por_ano(pessoa, falta, lancamentos_por_ano):
+    """Persiste um lançamento para cada ano abrangido pelo período."""
+    for datas_do_ano in lancamentos_por_ano.values():
+        RegistroFalta.objects.create(
+            pessoa=pessoa,
+            data=datas_do_ano[0],
+            qtd_dias=len(datas_do_ano),
+            falta=falta,
+        )
 
-    pessoa = Pessoas.objects.get(pk=pessoa_id)
-    faltas_queryset = RegistroFalta.objects.filter(pessoa=pessoa).order_by('-data')
-    
-    paginator = Paginator(faltas_queryset, 5)
-    page_number = request.GET.get('page')
-    pessoa_falta = paginator.get_page(page_number)
-    
-    admissao = pessoa.admissao
-    saida = pessoa.saida 
-    data_lancamento = 0
-    
-    if request.method == 'POST':
-        # instância do formulário para pegar dados
-        form = FormularioLF(request.POST)
 
-        # pegar valores do formulário
-        qtd_dias = int(form.data['qtd_dias'])
-        data_lancamento = form['data'].value()
-        falta = Faltas.objects.get(pk=form['falta'].value())
-
-        data_lancamento = datetime.strptime(data_lancamento, '%Y-%m-%d').date()
-
-        # criar intervalos de lançamentos na memória e dividir por ano (ano é chave)
-        dia_mes_ano = gerar_lancamento_em_memoria(data_lancamento, qtd_dias)
-       
-        # verifica se os dados preenchidos são válidos
-        # verifica se existe faltas naquele intervalo
-        # conflito, ano_fechado = lancar_falta(data_lancamento, qtd_dias ,pessoa_id)
-        conflito = lancar_falta(data_lancamento, qtd_dias, pessoa_id)
-        ano_fechado = verificar_status_ano(data_lancamento.year, pessoa_id)
-        
-        ativo = verificar_data_saida(data_lancamento, pessoa_id)
-        print(form)
-        if form.is_valid():
-            
-            if  data_lancamento >= admissao and ativo:
-                
-                if conflito:
-                    if not ano_fechado:
-                        # navega entre as chaves (ano)
-                        for k in dia_mes_ano.keys():
-                            qtd_dias = len(dia_mes_ano[k]) # quantos dias existem dentro da chave ano
-                            data_lancamento = dia_mes_ano[k][0] # pega o primeiro dia do lançamento e depois o primeiro dia do ano
-
-                            # cria objeto com os novos dados
-                            novoObj = RegistroFalta(pessoa=pessoa, data=data_lancamento, qtd_dias=qtd_dias, falta=falta)
-                             
-                            # salva o objeto
-                            novoObj.save()
-                
-                        messages.success(request,"Falta registrada!")
-                        return redirect('lancarfalta',pessoa_id)
-                    else:
-                        messages.error(request,f"Ano {data_lancamento.year} Fechado! Abrir se deseja efetuar lançamentos!",'danger')
-
-                else:
-                    messages.error(request,"Não foi possível registrar a falta! Pode existir conflito de datas!",'danger')
-            else:
-            
-                if not ativo:
-                    messages.warning(request,f"Precisa ser uma data válida!  Data Admissão: {admissao.strftime('%d/%m/%Y')} Data Saída: {saida.strftime('%d/%m/%Y')}")
-                else:
-                    messages.warning(request,f"Precisa ser uma data válida!  Data Admissão: {admissao.strftime('%d/%m/%Y')}")
+def _exibir_resultado_lancamento_falta(
+    request, pessoa, pessoa_id, data_lancamento, admissao, saida,
+    ativo, conflito, ano_fechado, falta, lancamentos_por_ano,
+):
+    """Aplica as regras de validação e apresenta o resultado ao usuário."""
+    if data_lancamento < admissao or not ativo:
+        if not ativo:
+            messages.warning(
+                request,
+                f"Precisa ser uma data válida!  Data Admissão: "
+                f"{admissao.strftime('%d/%m/%Y')} Data Saída: "
+                f"{saida.strftime('%d/%m/%Y')}",
+            )
         else:
-            messages.error(request,"Formulário Inválido!",'danger')
+            messages.warning(
+                request,
+                f"Precisa ser uma data válida!  Data Admissão: "
+                f"{admissao.strftime('%d/%m/%Y')}",
+            )
+        return None
 
+    if not conflito:
+        messages.error(
+            request,
+            "Não foi possível registrar a falta! Pode existir conflito de datas!",
+            'danger',
+        )
+        return None
+
+    if ano_fechado:
+        messages.error(
+            request,
+            f"Ano {data_lancamento.year} Fechado! Abrir se deseja efetuar lançamentos!",
+            'danger',
+        )
+        return None
+
+    _salvar_faltas_por_ano(pessoa, falta, lancamentos_por_ano)
+    messages.success(request, "Falta registrada!")
+    return redirect('lancarfalta', pessoa_id)
+
+
+def _processar_post_pessoas_faltas(request, pessoa, pessoa_id):
+    form = FormularioLF(request.POST)
+
+    qtd_dias = int(form.data['qtd_dias'])
+    data_lancamento = datetime.strptime(
+        form['data'].value(), '%Y-%m-%d'
+    ).date()
+    falta = Faltas.objects.get(pk=form['falta'].value())
+
+    lancamentos_por_ano = gerar_lancamento_em_memoria(
+        data_lancamento, qtd_dias
+    )
+    conflito = lancar_falta(data_lancamento, qtd_dias, pessoa_id)
+    ano_fechado = verificar_status_ano(data_lancamento.year, pessoa_id)
+    ativo = verificar_data_saida(data_lancamento, pessoa_id)
+
+    print(form)
+    if not form.is_valid():
+        messages.error(request, "Formulário Inválido!", 'danger')
+        return form, None
+
+    resposta = _exibir_resultado_lancamento_falta(
+        request=request,
+        pessoa=pessoa,
+        pessoa_id=pessoa_id,
+        data_lancamento=data_lancamento,
+        admissao=pessoa.admissao,
+        saida=pessoa.saida,
+        ativo=ativo,
+        conflito=conflito,
+        ano_fechado=ano_fechado,
+        falta=falta,
+        lancamentos_por_ano=lancamentos_por_ano,
+    )
+    return form, resposta
+
+
+def pessoas_faltas(request, pessoa_id):
+    pessoa = Pessoas.objects.get(pk=pessoa_id)
+    faltas_queryset = RegistroFalta.objects.filter(
+        pessoa=pessoa
+    ).order_by('-data')
+
+    paginator = Paginator(faltas_queryset, 5)
+    pessoa_falta = paginator.get_page(request.GET.get('page'))
+
+    if request.method == 'POST':
+        form, resposta = _processar_post_pessoas_faltas(
+            request, pessoa, pessoa_id
+        )
+        if resposta is not None:
+            return resposta
     else:
-            
-        form = FormularioLF(initial={'pessoa':pessoa})
-    return render(request,'rh/lancar_falta.html', {'form':form, 
-                                                   'pessoa':pessoa, 
-                                                   'faltas':pessoa_falta})
+        form = FormularioLF(initial={'pessoa': pessoa})
 
-
+    return render(
+        request,
+        'rh/lancar_falta.html',
+        {'form': form, 'pessoa': pessoa, 'faltas': pessoa_falta},
+    )
 def excluir_pessoas_faltas(request, pessoa_id, lancamento_id):
 
     lancamento = RegistroFalta.objects.filter(pk=lancamento_id)
@@ -161,40 +198,164 @@ def listar_ficha(request, pessoa_id):
 
 ############################# Filtros #########################
 
-def gerar_requerimento_abono_pdf(request, servidor_id, ano):
-    servidor = get_object_or_404(Pessoas, pk=servidor_id)
-    faltas = RegistroFalta.objects.filter(pessoa=servidor, data__year=ano)
-
-    faltas_justificadas = []
-    faltas_injustificadas = []
-    faltas_abonadas = []
-    licencas_saude = []
+def _categorizar_faltas_abono(faltas):
+    """Agrupa as faltas nas categorias exibidas no requerimento anual."""
+    categorias = {
+        'FALTAS JUSTIFICADAS': [],
+        'FALTAS INJUSTIFICADAS': [],
+        'FALTAS ABONADAS': [],
+        'LICENÇAS SAÚDE': [],
+    }
 
     for falta in faltas:
         dias = getattr(falta, 'qtd_dias', 1)
-        tipo = falta.falta.tipo  # AM, AO, FJ, I, AB, etc.
+        tipo = falta.falta.tipo
 
-        # Se tiver mais de 3 dias e for do tipo justificável, vai para Licença Saúde
         if dias > 3 and tipo in ['AM', 'AO', 'J']:
-            licencas_saude.append(falta)
-        else:
-            if tipo in ['AM', 'AO', 'FJ','LM', 'LN']:
-                faltas_justificadas.append(falta)
-            elif tipo == 'I':
-                faltas_injustificadas.append(falta)
-            elif tipo == 'AB':
-                faltas_abonadas.append(falta)
+            categorias['LICENÇAS SAÚDE'].append(falta)
+        elif tipo in ['AM', 'AO', 'FJ', 'LM', 'LN']:
+            categorias['FALTAS JUSTIFICADAS'].append(falta)
+        elif tipo == 'I':
+            categorias['FALTAS INJUSTIFICADAS'].append(falta)
+        elif tipo == 'AB':
+            categorias['FALTAS ABONADAS'].append(falta)
 
-    categorias = {
-        'FALTAS JUSTIFICADAS': faltas_justificadas,
-        'FALTAS INJUSTIFICADAS': faltas_injustificadas,
-        'FALTAS ABONADAS': faltas_abonadas,
-        'LICENÇAS SAÚDE': licencas_saude,
-    }
+    return categorias
+
+
+def _criar_estilos_requerimento_abono():
+    estilo_centro = ParagraphStyle(
+        name='centro', alignment=1, fontName='Helvetica', fontSize=11
+    )
+    estilo_negrito = ParagraphStyle(
+        name='negrito', alignment=1, fontName='Helvetica-Bold',
+        fontSize=12, spaceBefore=6, spaceAfter=6
+    )
+    estilo_cabecalho = ParagraphStyle(
+        name='cabecalho', fontName='Helvetica', fontSize=10,
+        alignment=1, leading=12
+    )
+    estilo_celula_texto = ParagraphStyle(
+        name='celula_texto', fontName='Helvetica', fontSize=10,
+        alignment=0, leading=12
+    )
+    estilo_celula_centro = ParagraphStyle(
+        name='celula_centro', fontName='Helvetica', fontSize=10,
+        alignment=1, leading=12
+    )
+    return (
+        estilo_centro, estilo_negrito, estilo_cabecalho,
+        estilo_celula_texto, estilo_celula_centro,
+    )
+
+
+def _criar_tabela_dados_servidor(servidor):
+    funcionario = (
+        "PROFESSOR(A)" if "PEB" in servidor.cargo.cargo
+        else "FUNCIONÁRIO(A)"
+    )
+    dados = [
+        ["UNIDADE ESCOLAR:", "EMEB Profª Victória Olivito Nonino"],
+        [f"NOME DO(A) {funcionario}:", servidor.nome],
+        ["CARGO / FUNÇÃO:", servidor.cargo],
+        ["MATRÍCULA:", servidor.id],
+    ]
+    largura_total = 15.5 * cm
+    colunas = [5.5 * cm, largura_total - 5.5 * cm]
+    tabela = Table(dados, colWidths=colunas)
+    tabela.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+    ]))
+    return tabela, largura_total
+
+
+def _texto_periodo_falta(falta):
+    dias = getattr(falta, 'qtd_dias', 1)
+    if dias > 1:
+        data_fim = falta.data + timedelta(days=dias - 1)
+        return (
+            f"{falta.data.strftime('%d/%m/%Y')} a "
+            f"{data_fim.strftime('%d/%m/%Y')}"
+        )
+    return falta.data.strftime("%d/%m/%Y")
+
+
+def _criar_linhas_categoria_abono(lista, estilos, largura_total):
+    _, _, estilo_cabecalho, estilo_celula_texto, estilo_celula_centro = estilos
+    if not lista:
+        return (
+            [[Paragraph("Sem ocorrências", estilo_celula_centro)]],
+            [largura_total],
+        )
+
+    cabecalho = [
+        Paragraph("<b>Nº</b>", estilo_celula_centro),
+        Paragraph("<b>Data da Falta</b>", estilo_celula_centro),
+        Paragraph("<b>Assinatura do Requerente</b>", estilo_cabecalho),
+        Paragraph("<b>Desp. Def./Indef.</b>", estilo_cabecalho),
+        Paragraph("<b>Superior Imediato</b>", estilo_celula_centro),
+    ]
+    dados = [cabecalho]
+    for indice, falta in enumerate(lista, 1):
+        dados.append([
+            Paragraph(f"{indice}ª", estilo_celula_centro),
+            Paragraph(_texto_periodo_falta(falta), estilo_celula_centro),
+            Paragraph("", estilo_celula_texto),
+            Paragraph("", estilo_celula_texto),
+            Paragraph("", estilo_celula_texto),
+        ])
+    return dados, [1.2 * cm, 3 * cm, 6.5 * cm, 2.5 * cm, 2.3 * cm]
+
+
+def _criar_tabela_categoria_abono(titulo, lista, estilos, largura_total):
+    estilo_negrito = estilos[1]
+    dados, colunas = _criar_linhas_categoria_abono(
+        lista, estilos, largura_total
+    )
+    tabela = Table(dados, colWidths=colunas)
+    estilo = [
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 5),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 5),
+    ]
+
+    if not lista:
+        estilo.extend([
+            ('SPAN', (0, 0), (-1, 0)),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ])
+    else:
+        estilo.extend([
+            ('ALIGN', (0, 0), (1, -1), 'CENTER'),
+            ('ALIGN', (2, 0), (4, -1), 'LEFT'),
+        ])
+
+    tabela.setStyle(TableStyle(estilo))
+    return [
+        Paragraph(f"<b>{titulo}</b>", estilo_negrito),
+        Spacer(1, 6),
+        tabela,
+        Spacer(1, 16),
+    ]
+
+
+def gerar_requerimento_abono_pdf(request, servidor_id, ano):
+    servidor = get_object_or_404(Pessoas, pk=servidor_id)
+    faltas = RegistroFalta.objects.filter(
+        pessoa=servidor, data__year=ano
+    )
+    categorias = _categorizar_faltas_abono(faltas)
 
     response = HttpResponse(content_type='application/pdf')
-    response['Content-Disposition'] = f'inline; filename="Relatorio_{servidor.nome}.pdf"'
-
+    response['Content-Disposition'] = (
+        f'inline; filename="Relatorio_{servidor.nome}.pdf"'
+    )
     doc = SimpleDocTemplate(
         response,
         pagesize=A4,
@@ -204,112 +365,29 @@ def gerar_requerimento_abono_pdf(request, servidor_id, ano):
         bottomMargin=1.2 * cm,
     )
 
-    elements = []
-
-    # --- Estilos com Helvetica (Arial-like) ---
-    estilo_centro = ParagraphStyle(name='centro', alignment=1, fontName='Helvetica', fontSize=11)
-    estilo_negrito = ParagraphStyle(name='negrito', alignment=1, fontName='Helvetica-Bold', fontSize=12, spaceBefore=6, spaceAfter=6)
-    estilo_normal = ParagraphStyle(name='normal', fontName='Helvetica', fontSize=11)
-    estilo_cabecalho = ParagraphStyle(name='cabecalho', fontName='Helvetica', fontSize=10, alignment=1, leading=12)
-    estilo_celula_texto = ParagraphStyle(name='celula_texto', fontName='Helvetica', fontSize=10, alignment=0, leading=12)
-    estilo_celula_centro = ParagraphStyle(name='celula_centro', fontName='Helvetica', fontSize=10, alignment=1, leading=12)
-
-    # Cabeçalho
-    elements.append(Paragraph("<b>Prefeitura Municipal de Orlândia</b>", estilo_negrito))
-    elements.append(Paragraph("REQUERIMENTO ÚNICO ANUAL DE ABONO / JUSTIFICAÇÃO DE FALTAS", estilo_centro))
-    elements.append(Paragraph(f"<b>Ano {ano}</b>", estilo_centro))
-    elements.append(Spacer(1, 12))
-
-    if "PEB" in servidor.cargo.cargo:
-        funcionario = "PROFESSOR(A)"
-    else:
-        funcionario = "FUNCIONÁRIO(A)"
-
-    # Tabela de dados do servidor
-    tabela_dados = [
-        ["UNIDADE ESCOLAR:", "EMEB Profª Victória Olivito Nonino"],
-        [f"NOME DO(A) {funcionario}:", servidor.nome],
-        ["CARGO / FUNÇÃO:", servidor.cargo],
-        ["MATRÍCULA:", servidor.id],
+    estilos = _criar_estilos_requerimento_abono()
+    estilo_centro, estilo_negrito = estilos[:2]
+    elements = [
+        Paragraph("<b>Prefeitura Municipal de Orlândia</b>", estilo_negrito),
+        Paragraph(
+            "REQUERIMENTO ÚNICO ANUAL DE ABONO / JUSTIFICAÇÃO DE FALTAS",
+            estilo_centro,
+        ),
+        Paragraph(f"<b>Ano {ano}</b>", estilo_centro),
+        Spacer(1, 12),
     ]
-    largura_total = 15.5 * cm
-    colunas_info = [5.5 * cm, largura_total - 5.5 * cm]
-    table_info = Table(tabela_dados, colWidths=colunas_info)
-    table_info.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 6),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
-    ]))
-    elements.append(table_info)
-    elements.append(Spacer(1, 14))
 
-    # Tabelas das categorias
+    tabela_servidor, largura_total = _criar_tabela_dados_servidor(servidor)
+    elements.extend([tabela_servidor, Spacer(1, 14)])
+
     for titulo, lista in categorias.items():
-        elements.append(Paragraph(f"<b>{titulo}</b>", estilo_negrito))
-        elements.append(Spacer(1, 6))
-
-        if lista:
-            header = [
-                Paragraph("<b>Nº</b>", estilo_celula_centro),
-                Paragraph("<b>Data da Falta</b>", estilo_celula_centro),
-                Paragraph("<b>Assinatura do Requerente</b>", estilo_cabecalho),
-                Paragraph("<b>Desp. Def./Indef.</b>", estilo_cabecalho),
-                Paragraph("<b>Superior Imediato</b>", estilo_celula_centro),
-            ]
-            dados = [header]
-            colunas = [1.2 * cm, 3 * cm, 6.5 * cm, 2.5 * cm, 2.3 * cm]
-
-            for i, falta in enumerate(lista, 1):
-                # Determina o período da falta usando qtd_dias
-                if getattr(falta, 'qtd_dias', 1) > 1:
-                    data_fim = falta.data + timedelta(days=falta.qtd_dias - 1)
-                    data_texto = f"{falta.data.strftime('%d/%m/%Y')} a {data_fim.strftime('%d/%m/%Y')}"
-                else:
-                    data_texto = falta.data.strftime("%d/%m/%Y")
-
-                row = [
-                    Paragraph(f"{i}ª", estilo_celula_centro),
-                    Paragraph(data_texto, estilo_celula_centro),
-                    Paragraph("", estilo_celula_texto),
-                    Paragraph("", estilo_celula_texto),
-                    Paragraph("", estilo_celula_texto),
-                ]
-                dados.append(row)
-            
-        else:
-            dados = [[Paragraph("Sem ocorrências", estilo_celula_centro)]]
-            colunas = [largura_total]
-
-        tabela = Table(dados, colWidths=colunas)
-        estilo = [
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('LEFTPADDING', (0, 0), (-1, -1), 5),
-            ('RIGHTPADDING', (0, 0), (-1, -1), 5),
-        ]
-
-        if not lista:
-            estilo += [
-                ('SPAN', (0, 0), (-1, 0)),
-                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ]
-        else:
-            estilo += [
-                ('ALIGN', (0, 0), (1, -1), 'CENTER'),
-                ('ALIGN', (2, 0), (4, -1), 'LEFT'),
-            ]
-
-        tabela.setStyle(TableStyle(estilo))
-        elements.append(tabela)
-        elements.append(Spacer(1, 16))
+        elements.extend(_criar_tabela_categoria_abono(
+            titulo, lista, estilos, largura_total
+        ))
 
     doc.title = f"Abono {servidor.nome}"
     doc.build(elements)
     return response
-
 def relatorio_faltas_geral(request):
     form = FaltaPesquisaFormGeral(request.GET or None)
 
@@ -755,88 +833,95 @@ def coletivo(request):
 
     return render(request,'rh/coletivo.html')
 
+def _selecionar_pessoas_evento_coletivo(request, cargos_peb):
+    cargos_ids = request.POST.getlist('cargos')
+    aplicar_professores = request.POST.get('grupo_professores')
+
+    pessoas = Pessoas.objects.none()
+    if cargos_ids:
+        pessoas = Pessoas.objects.filter(cargo__id__in=cargos_ids)
+
+    if aplicar_professores:
+        pessoas_peb = Pessoas.objects.filter(cargo__in=cargos_peb)
+        pessoas = pessoas | pessoas_peb
+
+    return pessoas.distinct()
+
+
+def _gerar_lancamentos_para_pessoa(
+    pessoa, data_lancamento, qtd_dias, falta, lancamentos_por_ano
+):
+    if data_lancamento <= pessoa.admissao:
+        return [], 0, 0
+
+    conflito = lancar_falta(data_lancamento, qtd_dias, pessoa.id)
+    ano_fechado = verificar_status_ano(data_lancamento.year, pessoa.id)
+
+    if ano_fechado:
+        return [], 0, 1
+    if not conflito:
+        return [], 1, 0
+
+    lancamentos = [
+        RegistroFalta(
+            pessoa=pessoa,
+            data=datas[0],
+            qtd_dias=len(datas),
+            falta=falta,
+        )
+        for datas in lancamentos_por_ano.values()
+    ]
+    return lancamentos, 0, 0
+
+
+def _processar_evento_coletivo(request, pessoas, form):
+    qtd_dias = form.cleaned_data['qtd_dias']
+    data_lancamento = form.cleaned_data['data']
+    falta = form.cleaned_data['falta']
+    lancamentos_por_ano = gerar_lancamento_em_memoria(
+        data_lancamento, qtd_dias
+    )
+
+    lancamentos_a_criar = []
+    conflitos = 0
+    fechamentos = 0
+
+    for pessoa in pessoas:
+        lancamentos, qtd_conflitos, qtd_fechamentos = (
+            _gerar_lancamentos_para_pessoa(
+                pessoa, data_lancamento, qtd_dias, falta,
+                lancamentos_por_ano,
+            )
+        )
+        lancamentos_a_criar.extend(lancamentos)
+        conflitos += qtd_conflitos
+        fechamentos += qtd_fechamentos
+
+    RegistroFalta.objects.bulk_create(lancamentos_a_criar)
+    messages.success(
+        request,
+        f"Lançamentos efetuados com sucesso: {len(lancamentos_a_criar)}",
+    )
+    messages.error(
+        request,
+        f"Lançamentos com conflitos de datas: {conflitos}",
+    )
+    messages.warning(
+        request,
+        f"Lançamentos com o ano fechado: {fechamentos}",
+    )
+
+
 def lancar_evento_coletivo(request):
     cargos = Cargos.objects.all().order_by('cargo')
-
-    # separa cargos
     cargos_peb = Cargos.objects.filter(cargo__icontains='PEB')
     cargos_outros = cargos.exclude(id__in=cargos_peb)
 
     if request.method == 'POST':
-
-        cargos_ids = request.POST.getlist('cargos')
-        aplicar_professores = request.POST.get('grupo_professores')
-
-        pessoas = Pessoas.objects.none()
-
-        # adiciona cargos normais
-        if cargos_ids:
-            pessoas = Pessoas.objects.filter(cargo__id__in=cargos_ids)
-
-        # adiciona professores (PEB)
-        if aplicar_professores:
-            pessoas_peb = Pessoas.objects.filter(cargo__in=cargos_peb)
-            pessoas = pessoas | pessoas_peb  # UNION
-
-        pessoas = pessoas.distinct()
-
-        lancamento_a_criar = []
-        conflitos, fechamentos = 0, 0
-
+        pessoas = _selecionar_pessoas_evento_coletivo(request, cargos_peb)
         form = FormularioLF(request.POST)
-
         if form.is_valid():
-
-            qtd_dias = form.cleaned_data['qtd_dias']
-            data_lancamento = form.cleaned_data['data']
-            falta = form.cleaned_data['falta']
-
-            dia_mes_ano = gerar_lancamento_em_memoria(data_lancamento, qtd_dias)
-
-            for pessoa in pessoas:
-
-                if data_lancamento <= pessoa.admissao:
-                    continue
-
-                conflito = lancar_falta(data_lancamento, qtd_dias, pessoa.id)
-                ano_fechado = verificar_status_ano(data_lancamento.year, pessoa.id)
-
-                if ano_fechado:
-                    fechamentos += 1
-                    continue
-
-                if not conflito:
-                    conflitos += 1
-                    continue
-
-                for datas in dia_mes_ano.values():
-                    qtd_dias_ano = len(datas)
-                    data_ini = datas[0]
-
-                    lancamento_a_criar.append(
-                        RegistroFalta(
-                            pessoa=pessoa,
-                            data=data_ini,
-                            qtd_dias=qtd_dias_ano,
-                            falta=falta
-                        )
-                    )
-
-            RegistroFalta.objects.bulk_create(lancamento_a_criar)
-
-            messages.success(
-                request,
-                f"Lançamentos efetuados com sucesso: {len(lancamento_a_criar)}"
-            )
-            messages.error(
-                request,
-                f"Lançamentos com conflitos de datas: {conflitos}"
-            )
-            messages.warning(
-                request,
-                f"Lançamentos com o ano fechado: {fechamentos}"
-            )
-
+            _processar_evento_coletivo(request, pessoas, form)
     else:
         form = FormularioLF()
 
@@ -846,11 +931,9 @@ def lancar_evento_coletivo(request):
         {
             'form': form,
             'cargos': cargos_outros,
-            'professores': cargos_peb
-        }
+            'professores': cargos_peb,
+        },
     )
-
-
 def importar_afastamentos(request):
     if request.method == "POST":
         form = ImportarAfastamentosForm(request.POST, request.FILES)
